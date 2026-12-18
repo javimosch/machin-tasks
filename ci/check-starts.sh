@@ -20,7 +20,7 @@ for image in ubuntu:22.04 ubuntu:24.04; do
         vout=$(HOME=/tmp/home MDK_TASKS_BACKEND=sqlite MDK_TASKS_DB=/tmp/home/t.db /app version) || { echo "cli version exit $?"; exit 1; }
         echo "$vout" | grep -q "\"ok\":true" || { echo "cli version bad: $vout"; exit 1; }
         HOME=/tmp/home MDK_TASKS_BACKEND=sqlite MDK_TASKS_DB=/tmp/home/t.db /app add "ci smoke" >/dev/null || { echo "cli add failed"; exit 1; }
-        cnt=$(HOME=/tmp/home MDK_TASKS_BACKEND=sqlite MDK_TASKS_DB=/tmp/home/t.db /app list | grep -c '"id"') || true
+        cnt=$(HOME=/tmp/home MDK_TASKS_BACKEND=sqlite MDK_TASKS_DB=/tmp/home/t.db /app list | grep -c "\"id\"") || true
         [ "$cnt" -ge 1 ] || { echo "cli list empty after add"; exit 1; }
         echo "cli smoke ok"
     ' || { echo "::error::the app did not start on $image (90: the check could not be set up)"; exit 1; }
