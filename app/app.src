@@ -111,9 +111,12 @@ func view() {
             draft := text_field("new", "Add a task…")
             fillw()
             if button("Add") || (focused("new") && key(K_RETURN)) {
-                if trim(draft) != "" && add_task(draft) == 1 {
-                    set_str("new", "")
-                    set_int("new:caret", 0)
+                if trim(draft) != "" {
+                    ok, _ := add_task(draft)
+                    if ok == 1 {
+                        set_str("new", "")
+                        set_int("new:caret", 0)
+                    }
                 }
             }
         end()

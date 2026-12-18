@@ -179,22 +179,23 @@ func sort_tasks(ts) {
 
 // returns 1 when the task was created in bkn; 0 leaves g_tasks untouched
 // and the failure shows up via sync_error()
-func bkn_add(title, now) (ok) {
+func bkn_add(title, now) (ok, id) {
     ok = 0
+    id = ""
     body := "{\"title\":" + json(title) + ",\"done\":0,\"created\":" +
         str(now) + ",\"_mtime\":" + str(now) + "}"
     _, resp, err := bkn_req("POST", "/v1/store/m365/tasks", body)
-    if err != "" { return ok }
-    id := jstr(resp, ".record.id")
+    if err != "" { return ok, id }
+    id = jstr(resp, ".record.id")
     if id == "" {
         g_bkn_err = "POST /v1/store/m365/tasks: no record.id in response"
         g_bkn_err_at = now_ms()
-        return ok
+        return ok, id
     }
     g_tasks = append(g_tasks, Task{id: id, title: title, done: 0, created: now})
     g_tasks = sort_tasks(g_tasks)
     ok = 1
-    return ok
+    return ok, id
 }
 
 func bkn_set_done(id, nd, now) {
@@ -285,11 +286,16 @@ func sql_refresh() {
     }
 }
 
-func sql_add(title, now) {
+func sql_add(title, now) (id) {
+    id = ""
     d := db()
-    if d == 0 { return }
+    if d == 0 { return id }
     sqlite_exec(d, "INSERT INTO tasks (title, done, created) VALUES (?, 0, ?)", []string{title, str(now)})
+    rows := sqlite_query(d, "SELECT last_insert_rowid() AS id")
+    r, e := json_get(rows, "[0]")
+    if e == "" { id = str(jint(r, ".id")) }
     sql_refresh()
+    return id
 }
 
 func sql_set_done(id, nd) {
@@ -398,19 +404,20 @@ func task_list() (ts) {
 
 // returns 1 when the task was stored; 0 means the write failed (bkn down
 // or rejected) — the caller keeps the draft and sync_error() says why
-func add_task(title) (ok) {
+func add_task(title) (ok, id) {
     ok = 0
+    id = ""
     t := trim(title)
-    if t == "" { return ok }
+    if t == "" { return ok, id }
     probe()
     now := now_ms()
     if g_backend == 1 {
-        ok = bkn_add(t, now)
+        ok, id = bkn_add(t, now)
     } else {
-        sql_add(t, now)
-        ok = 1
+        id = sql_add(t, now)
+        if id != "" { ok = 1 }
     }
-    return ok
+    return ok, id
 }
 
 func toggle_task(id) {

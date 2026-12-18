@@ -21,6 +21,25 @@ A get-things-done task list for [machin-365](https://github.com/javimosch/machin
   synced devices.
 - Add (Enter or button), toggle done, delete, filter Active/Done/All
 
+## CLI (agent-first)
+
+The same binary is the desktop app (no args) and a spec-conformant CLI
+(any verb) — verbs run before SDL initializes, so they work headless:
+
+```sh
+machin-tasks list [--active|--done] [--text]
+machin-tasks add "<title>"
+machin-tasks done <id> | undone <id> | toggle <id>
+machin-tasks rm <id>
+machin-tasks guide          # the embedded mental model (JSON or --human)
+machin-tasks help-json      # machine-readable command catalog
+```
+
+JSON on stdout, typed errors, semantic exit codes
+([cli-specs](https://cli-specs.intrane.fr/), conformance 19/19). The CLI and
+the GUI share one store: a task added by either appears in the other within
+its poll cycle.
+
 ## Build
 
 Requires a [machin-desktop](https://github.com/javimosch/machin-desktop)

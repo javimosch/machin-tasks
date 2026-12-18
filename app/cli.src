@@ -1,0 +1,298 @@
+// cli.src — the agent-first command surface of machin-tasks.
+//
+// The binary is one file with two faces: bare invocation (or a negative
+// answer here) falls through to the SDL desktop app; any verb runs here,
+// before SDL ever initializes, so it works headless over ssh, in cron, in
+// agent pipelines. Output contract: JSON on stdout, typed errors, semantic
+// exit codes — the cli-specs.intrane.fr shape, same as machin-notes.
+
+var VERSION = "0.3.0"
+
+// --- output helpers ------------------------------------------------------
+
+func emit_error(code, etype, message, recoverable, suggestions) {
+    println("{\"ok\":false,\"error\":{\"code\":" + str(code) +
+        ",\"type\":" + json(etype) + ",\"message\":" + json(message) +
+        ",\"recoverable\":" + json(recoverable) + ",\"suggestions\":" + suggestions + "}}")
+    exit(code)
+}
+
+func backend_name() {
+    probe()
+    if g_backend == 1 { return "bkn" }
+    return "sqlite"
+}
+
+func task_json(t) {
+    return "{\"id\":" + json(t.id) + ",\"title\":" + json(t.title) +
+        ",\"done\":" + str(t.done) + ",\"created\":" + str(t.created) + "}"
+}
+
+func emit_task_list(cmd, ts) {
+    out := "{\"ok\":true,\"version\":" + json(VERSION) + ",\"command\":" + json(cmd) +
+        ",\"backend\":" + json(backend_name()) + ",\"count\":" + str(len(ts)) + ",\"tasks\":["
+    i := 0
+    while i < len(ts) {
+        if i > 0 { out = out + "," }
+        out = out + task_json(ts[i])
+        i = i + 1
+    }
+    println(out + "]}")
+    exit(0)
+}
+
+func emit_task(cmd, t) {
+    println("{\"ok\":true,\"version\":" + json(VERSION) + ",\"command\":" + json(cmd) +
+        ",\"backend\":" + json(backend_name()) + ",\"task\":" + task_json(t) + "}")
+    exit(0)
+}
+
+// --- small cli utilities ---------------------------------------------------
+
+func cli_flag(a, x) {
+    i := 2
+    while i < len(a) {
+        if a[i] == x { return true }
+        i = i + 1
+    }
+    return false
+}
+
+// first positional argument after the verb, "" when absent
+func cli_positional(a) {
+    i := 2
+    while i < len(a) {
+        if has_prefix(a[i], "-") == false { return a[i] }
+        if a[i] == "--" && i + 1 < len(a) { return a[i + 1] }
+        i = i + 1
+    }
+    return ""
+}
+
+func load_task_or_die(id) (t) {
+    t = Task{}
+    if id == "" {
+        emit_error(82, "validation_error", "missing task id", false, "[\"machin-tasks list\"]")
+    }
+    ts := task_list()
+    i := 0
+    while i < len(ts) {
+        if ts[i].id == id { return ts[i] }
+        i = i + 1
+    }
+    emit_error(92, "not_found", "no task with id " + id, false, "[\"machin-tasks list\"]")
+    return t
+}
+
+// --- verbs -----------------------------------------------------------------
+
+func cmd_list(a) {
+    ts := task_list()
+    only_active := cli_flag(a, "--active")
+    only_done := cli_flag(a, "--done")
+    out := []Task{}
+    i := 0
+    while i < len(ts) {
+        show := true
+        if only_active && ts[i].done != 0 { show = false }
+        if only_done && ts[i].done == 0 { show = false }
+        if show { out = append(out, ts[i]) }
+        i = i + 1
+    }
+    if cli_flag(a, "--text") {
+        i = 0
+        while i < len(out) {
+            println(out[i].id + "\t" + str(out[i].done) + "\t" + out[i].title)
+            i = i + 1
+        }
+        exit(0)
+    }
+    emit_task_list("list", out)
+}
+
+func cmd_add(a) {
+    title := cli_positional(a)
+    if title == "" {
+        emit_error(82, "validation_error", "add needs a title", false, "[\"machin-tasks add \\\"<title>\\\"\"]")
+    }
+    ok, id := add_task(title)
+    if ok == 0 || id == "" {
+        why := sync_error()
+        if why == "" { why = "backend did not return an id" }
+        emit_error(110, "internal_error", "add failed — " + why, true, "[\"machin-365 service status\"]")
+    }
+    emit_task("add", Task{id: id, title: trim(title), done: 0, created: now_ms()})
+}
+
+func set_done_or_die(a, nd, verb) {
+    id := cli_positional(a)
+    t := load_task_or_die(id)
+    if t.done == nd {
+        println("{\"ok\":true,\"version\":" + json(VERSION) + ",\"command\":" + json(verb) +
+            ",\"backend\":" + json(backend_name()) + ",\"id\":" + json(id) + ",\"already\":true}")
+        exit(0)
+    }
+    toggle_task(id)
+    println("{\"ok\":true,\"version\":" + json(VERSION) + ",\"command\":" + json(verb) +
+        ",\"backend\":" + json(backend_name()) + ",\"id\":" + json(id) + ",\"already\":false}")
+    exit(0)
+}
+
+func cmd_toggle(a) {
+    id := cli_positional(a)
+    t := load_task_or_die(id)
+    toggle_task(id)
+    emit_task("toggle", Task{id: id, title: t.title, done: 1 - t.done, created: t.created})
+}
+
+func cmd_rm(a) {
+    id := cli_positional(a)
+    load_task_or_die(id)
+    delete_task(id)
+    println("{\"ok\":true,\"version\":" + json(VERSION) + ",\"command\":\"rm\",\"deleted\":" + json(id) + "}")
+    exit(0)
+}
+
+// --- meta surface ------------------------------------------------------------
+
+func print_help() {
+    println("machin-tasks — agent-first, local-first tasks (machin-365)")
+    println("")
+    println("usage:")
+    println("  machin-tasks            — the desktop app (needs a display)")
+    println("  machin-tasks list [--active|--done] [--text]")
+    println("  machin-tasks add \"<title>\"")
+    println("  machin-tasks done <id> | undone <id> | toggle <id>")
+    println("  machin-tasks rm <id>")
+    println("  machin-tasks guide [--human]   — the full mental model, embedded")
+    println("  machin-tasks help-json         — machine-readable catalog")
+    println("  machin-tasks feedback \"<msg>\" [--kind bug|idea|praise|note]")
+    println("  machin-tasks version")
+    println("")
+    println("JSON on stdout by default. Storage: local bkn (machin-365 service) or")
+    println("SQLite fallback. Backends: MDK_TASKS_BACKEND=bkn|sqlite. See guide.")
+    exit(0)
+}
+
+func guide_json() {
+    g := "{"
+    g = g + "\"machin-tasks\":\"agent-first, local-first tasks — the machin-365 task list, drivable end to end by agents\","
+    g = g + "\"one_liner\":\"A task list on your own computer, in the machin-365 local bkn (or a SQLite file when no suite is configured). Same binary, two faces: bare launch is the desktop app, verbs are the CLI — JSON on stdout, typed errors, spec exit codes.\","
+    g = g + "\"version\":" + json(VERSION) + ","
+    g = g + "\"model\":{"
+    g = g + "\"storage\":\"two backends picked once per process: local bkn (preferred, collection m365/tasks, syncs via machin-365 sync) or SQLite fallback. Force with MDK_TASKS_BACKEND=bkn|sqlite.\","
+    g = g + "\"task\":\"{id, title, done (0|1), created (ms)} — id is an opaque string, int-like in sqlite mode. No body, no tags: tasks is deliberately flat.\","
+    g = g + "\"sync\":\"every write stamps _mtime for last-writer-wins suite sync; deletes write a sync/tombstones record first in bkn mode.\","
+    g = g + "\"output\":\"JSON on stdout by default — stdout is the API. Errors are typed JSON with semantic exit codes.\""
+    g = g + "},"
+    g = g + "\"loop\":[\"machin-tasks add \\\"title\\\"\",\"machin-tasks list\",\"machin-tasks done <id>\",\"machin-tasks rm <id>\"],"
+    g = g + "\"concepts\":{"
+    g = g + "\"bkn\":\"the machin-365 storage server; machin-tasks reads $MACHIN_365_HOME/config.json for local_port/local_token, same as machin-notes\","
+    g = g + "\"two faces\":\"the same binary is the desktop app (no args) and the CLI (any verb). Verbs never touch SDL, so they work headless; the GUI is a client of the same store\","
+    g = g + "\"done\":\"a task is done=0|1. done/undone are idempotent (already:true when a no-op); toggle flips whatever is there\""
+    g = g + "},"
+    g = g + "\"commands\":{\"local\":["
+    g = g + "\"machin-tasks list [--active|--done] [--text]\",\"machin-tasks add \\\"<title>\\\"\","
+    g = g + "\"machin-tasks done <id>\",\"machin-tasks undone <id>\",\"machin-tasks toggle <id>\",\"machin-tasks rm <id>\"],"
+    g = g + "\"meta\":[\"machin-tasks guide [--human]\",\"machin-tasks help-json\",\"machin-tasks feedback \\\"<msg>\\\"\",\"machin-tasks version\"]},"
+    g = g + "\"examples\":["
+    g = g + "{\"goal\":\"agent records a follow-up task\",\"do\":[\"machin-tasks add \\\"re-check the deploy in the morning\\\"\"]},"
+    g = g + "{\"goal\":\"close out everything done\",\"do\":[\"machin-tasks list --done --text\",\"machin-tasks rm <id>\"]},"
+    g = g + "{\"goal\":\"script consumes the list\",\"do\":[\"machin-tasks list | jq -r '.tasks[] | select(.done==0) | .title'\"]}"
+    g = g + "],"
+    g = g + "\"gotchas\":["
+    g = g + "\"backend is picked once per process: start machin-365 service BEFORE using tasks if you want bkn+sync, otherwise you land in sqlite — two stores, no automatic merge\","
+    g = g + "\"ids are backend-local: the same task has different ids in sqlite vs bkn\","
+    g = g + "\"the CLI and the GUI share one store — a task added by an agent appears in the open app within its poll cycle (~5s bkn, ~1s sqlite)\","
+    g = g + "\"no body, tags or due dates — that is deliberate. Notes-shaped detail belongs in machin-notes\""
+    g = g + "],"
+    g = g + "\"see_also\":[\"machin-tasks help-json\",\"machin-notes guide\",\"machin-365 sync\",\"https://github.com/javimosch/machin-tasks\"]"
+    g = g + "}"
+    return g
+}
+
+func cmd_guide(a) {
+    if cli_flag(a, "--human") || cli_flag(a, "--text") {
+        println("# machin-tasks guide")
+        println("")
+        println("Agent-first, local-first tasks — same binary as the desktop app.")
+        println("JSON on stdout, typed errors, spec exit codes. Quick loop:")
+        println("")
+        println("  machin-tasks add \"title\"")
+        println("  machin-tasks list [--active|--done]")
+        println("  machin-tasks done <id> | undone <id> | toggle <id>")
+        println("  machin-tasks rm <id>")
+        println("")
+        println("Storage: local bkn if the machin-365 service is running, SQLite otherwise.")
+        println("Run `machin-tasks guide` without --human for the full structured guide.")
+    } else {
+        println("{\"ok\":true,\"version\":" + json(VERSION) + ",\"guide\":" + guide_json() + "}")
+    }
+    exit(0)
+}
+
+func cmd_help_json() {
+    println("{\"version\":" + json(VERSION) + ",\"output\":\"json\",\"commands\":{" +
+        "\"list\":{\"args\":[],\"flags\":[\"--active\",\"--done\",\"--text\"],\"auth\":false}," +
+        "\"add\":{\"args\":[\"title\"],\"auth\":false}," +
+        "\"done\":{\"args\":[\"id\"],\"auth\":false},\"undone\":{\"args\":[\"id\"],\"auth\":false},\"toggle\":{\"args\":[\"id\"],\"auth\":false}," +
+        "\"rm\":{\"args\":[\"id\"],\"auth\":false}," +
+        "\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
+        "\"help-json\":{\"args\":[],\"auth\":false}," +
+        "\"feedback\":{\"args\":[\"message\"],\"flags\":[\"--kind <k>\",\"--context <c>\"],\"auth\":false}," +
+        "\"version\":{\"args\":[],\"auth\":false}" +
+        "},\"exit_codes\":{\"0\":\"success\",\"80\":\"invalid arguments\",\"82\":\"validation error\",\"92\":\"task not found\",\"100\":\"backend connection error\",\"110\":\"internal error\"}," +
+        "\"env\":[\"MACHIN_365_HOME\",\"MDK_TASKS_BACKEND\",\"MDK_TASKS_BKN_URL\",\"MDK_TASKS_BKN_TOKEN\",\"MDK_TASKS_DB\",\"FEEDBACK_RELAY\"]}")
+    exit(0)
+}
+
+func cmd_feedback(a) {
+    msg := ""
+    kind := "note"
+    i := 2
+    while i < len(a) {
+        if a[i] == "--kind" && i + 1 < len(a) { i = i + 1  kind = a[i] } else {
+        if has_prefix(a[i], "-") == false && msg == "" { msg = a[i] } }
+        i = i + 1
+    }
+    if msg == "" {
+        emit_error(82, "validation_error", "feedback needs a message", false, "[\"machin-tasks feedback \\\"<message>\\\"\"]")
+    }
+    relay := env("FEEDBACK_RELAY")
+    if relay == "" { relay = "https://feedback.intrane.fr/v1/feedback" }
+    if relay != "off" {
+        payload := "{\"app\":\"machin-tasks\",\"version\":" + json(VERSION) +
+            ",\"kind\":" + json(kind) + ",\"message\":" + json(msg) + ",\"ts\":" + str(now_ms()) + "}"
+        _, _, _ := http_request("POST", relay, []string{"Content-Type: application/json"}, payload)
+    }
+    println("{\"ok\":true,\"version\":" + json(VERSION) + ",\"command\":\"feedback\",\"recorded\":true}")
+    exit(0)
+}
+
+// --- the pre-SDL entry point --------------------------------------------------
+// The host calls this before initializing any video: negative means "hand me
+// back to the desktop", anything else is a process exit code. Every verb
+// above ends in exit() itself, so reaching the bottom means the dispatch
+// did not recognize the invocation.
+export func mdk_cli() (rc) {
+    rc = -1
+    a := cli_args()
+    if len(a) < 2 { return rc }   // bare invocation → the desktop app
+    cmd := a[1]
+    if cmd == "help" || cmd == "--help" || cmd == "-h" { print_help() }
+    if cmd == "guide" { cmd_guide(a) }
+    if cmd == "help-json" || cmd == "--help-json" { cmd_help_json() }
+    if cmd == "feedback" { cmd_feedback(a) }
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        println("{\"ok\":true,\"version\":" + json(VERSION) + "}")
+        exit(0)
+    }
+    if cmd == "list" { cmd_list(a) }
+    if cmd == "add" { cmd_add(a) }
+    if cmd == "done" { set_done_or_die(a, 1, "done") }
+    if cmd == "undone" { set_done_or_die(a, 0, "undone") }
+    if cmd == "toggle" { cmd_toggle(a) }
+    if cmd == "rm" { cmd_rm(a) }
+    emit_error(80, "invalid_arguments", "unknown command: " + cmd, false, "[\"machin-tasks help\",\"machin-tasks guide\"]")
+    return rc
+}
