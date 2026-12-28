@@ -6,12 +6,15 @@
 #   ./mdk-dev.sh                    → hot-reload dev mode (see below)
 #
 # machin-desktop provides the framework (framework/*.src), the SDL3/OpenGL
-# host and the mdk tool. Default location is a sibling checkout; override
-# with MDK_DESKTOP. Requires: machin >= v0.141.0 on PATH — framework/ui.src
-# uses the poke_i64 builtin (javimosch/machin#680); an older compiler dies at
-# typecheck with "call to undefined function" on a generated identifier, so
-# the version is checked up front. Also needs SDL3 build deps (mdk vendors
-# SDL itself), freetype2/harfbuzz via pkg-config.
+# host and the mdk tool. Default location is $HOME/ai/machin-desktop;
+# override with MDK_DESKTOP. Requires: machin >= v0.141.0 on PATH —
+# framework/ui.src uses the poke_i64 builtin (javimosch/machin#680); an
+# older compiler dies at typecheck with "call to undefined function" on a
+# generated identifier, so the version is checked up front. The framework
+# checkout must also be >= dfc453c (cli hook): app/cli.src calls cli_args(),
+# which only exists in framework/cli.src, so a stale tree fails typecheck
+# the same way — framework/cli.src is checked up front too. Also needs SDL3
+# build deps (mdk vendors SDL itself), freetype2/harfbuzz via pkg-config.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -49,6 +52,15 @@ fi
 MDK_DESKTOP="${MDK_DESKTOP:-$HOME/ai/machin-desktop}"
 [[ -f "$MDK_DESKTOP/mdk" ]] || {
     echo "build: machin-desktop not found at $MDK_DESKTOP (set MDK_DESKTOP)" >&2
+    exit 1
+}
+# framework freshness: app/cli.src needs cli_args() from framework/cli.src,
+# added in machin-desktop dfc453c (2026-12-18). An older tree leaves an
+# unresolved call that typecheck reports as mdk_cli$NNNN — not this repo.
+[[ -f "$MDK_DESKTOP/framework/cli.src" ]] || {
+    echo "build: machin-desktop too old — $MDK_DESKTOP/framework/cli.src missing" >&2
+    echo "build: need >= dfc453c (cli hook, 2026-12-18); pull latest or set MDK_DESKTOP" >&2
+    echo "build: https://github.com/javimosch/machin-desktop" >&2
     exit 1
 }
 mkdir -p build
