@@ -6,7 +6,7 @@
 // agent pipelines. Output contract: JSON on stdout, typed errors, semantic
 // exit codes — the cli-specs.intrane.fr shape, same as machin-notes.
 
-var VERSION = "0.3.0"
+var VERSION = "0.3.1"
 
 // --- output helpers ------------------------------------------------------
 
